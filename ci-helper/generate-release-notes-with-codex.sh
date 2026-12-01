@@ -3,7 +3,7 @@ set -euo pipefail
 
 GIT_TAG="${1:-${GITHUB_REF_NAME:-}}"
 TAG_VERSION="${2:-${GIT_TAG#v}}"
-REPOSITORY="${GITHUB_REPOSITORY:-open-ani/animeko}"
+REPOSITORY="${GITHUB_REPOSITORY:-Vandrion/animeko}"
 
 if [[ -z "$GIT_TAG" ]]; then
   echo "Usage: $0 <git-tag> [tag-version]" >&2

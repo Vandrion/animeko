@@ -10,7 +10,7 @@
     <true/>
     <key>provisioningProfiles</key>
     <dict>
-        <key>org.animeko.animeko</key>
+        <key>com.github.animeko</key>
         <string>FILLED_BY_GRADLE</string>
     </dict>
 </dict>

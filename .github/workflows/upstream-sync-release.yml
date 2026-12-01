@@ -1,0 +1,151 @@
+# 上游 (open-ani/animeko) 发布新版本后, 自动合并到本仓库 main 并构建、发布 Release.
+#
+# 流程: 每 6 小时检查上游最新 release (含 beta) -> 合并该 tag 对应的 commit 到 main ->
+# 构建签名 Android APK -> 以同名 tag 在本仓库创建 Release.
+#
+# 需要配置的 Actions secrets:
+#   SIGNING_RELEASE_STOREFILE     keystore 文件的 base64 (base64 -i ~/keys/animeko.keystore)
+#   SIGNING_RELEASE_STOREPASSWORD keystore 密码
+#   SIGNING_RELEASE_KEYALIAS      密钥别名 (animeko)
+#   SIGNING_RELEASE_KEYPASSWORD   密钥密码
+#
+# 注意:
+# - 合并冲突时 workflow 会失败并自动开 issue, 需人工解决后重新运行 (workflow_dispatch 可指定 tag).
+# - GitHub 对 60 天无活动的仓库会停用定时任务, 长期无动静时需要在 Actions 页手动 re-enable.
+# - 合并提交带 [skip ci], 避免触发本仓库的完整 CI 矩阵; 需要跑 CI 时去掉即可.
+# - 上游合并若包含 .github/workflows 变更, GITHUB_TOKEN 无权推送, 需要创建
+#   带 repo + workflow 权限的 PAT 并存为 Actions secret `SYNC_PAT` (不配置时自动回退 GITHUB_TOKEN).
+
+name: Sync Upstream Release
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '上游 release tag (留空则取最新, 含 beta)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+
+env:
+  UPSTREAM: open-ani/animeko
+
+jobs:
+  sync-build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Resolve upstream release
+        id: rel
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+            prerelease=$(gh api "repos/$UPSTREAM/releases/tags/$tag" --jq '.prerelease')
+          else
+            read -r tag prerelease < <(gh api "repos/$UPSTREAM/releases?per_page=1" --jq '.[0] | "\(.tag_name) \(.prerelease)"')
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release $tag 已存在, 跳过"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "发现新版本 $tag (prerelease=$prerelease)"
+          fi
+
+      - name: Merge upstream into main
+        if: steps.rel.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "Vandrion"
+          git config user.email "Vandrion@users.noreply.github.com"
+          git remote add upstream "https://github.com/$UPSTREAM.git"
+          git fetch -f upstream "refs/tags/$TAG:refs/tags/$TAG"
+          git checkout main
+          if ! git merge --no-edit "$TAG^{commit}" -m "Merge upstream $TAG [skip ci]"; then
+            git merge --abort || true
+            gh issue create \
+              --repo "${{ github.repository }}" \
+              --title "上游 $TAG 自动合并冲突, 需人工处理" \
+              --body "workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" || true
+            echo "合并冲突, 已创建 issue, 请人工解决后用 workflow_dispatch 重新运行" >&2
+            exit 1
+          fi
+          # tag 重新指向合并提交, 使 Release 基于包含本仓库定制内容的代码
+          git tag -f "$TAG"
+          git push origin main
+          git push -f origin "$TAG"
+
+      - name: Download JBR 21
+        if: steps.rel.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TOOL_CACHE/jbr21"
+          curl -sSL --retry 3 -o /tmp/jbr.tar.gz \
+            https://cache-redirector.jetbrains.com/intellij-jbr/jbrsdk_jcef-21.0.11-linux-x64-b1163.116.tar.gz
+          tar -xzf /tmp/jbr.tar.gz -C "$RUNNER_TOOL_CACHE/jbr21"
+          echo "JBR_HOME=$RUNNER_TOOL_CACHE/jbr21/$(ls "$RUNNER_TOOL_CACHE/jbr21" | head -1)" >> "$GITHUB_ENV"
+
+      - name: Setup Android SDK
+        if: steps.rel.outputs.exists == 'false'
+        uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: 'true'
+          # API 37 起 platform 包 id 带 minor version, 与 gradle.properties 的 android.compile.sdk 对应
+          packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0'
+
+      - name: Prepare signing keystore
+        if: steps.rel.outputs.exists == 'false'
+        run: |
+          echo "${{ secrets.SIGNING_RELEASE_STOREFILE }}" | base64 -d > "$RUNNER_TEMP/animeko.keystore"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/animeko.keystore" >> "$GITHUB_ENV"
+
+      - name: Build release APKs
+        if: steps.rel.outputs.exists == 'false'
+        env:
+          signing_release_storeFileFromRoot: ${{ env.KEYSTORE_PATH }}
+          signing_release_storePassword: ${{ secrets.SIGNING_RELEASE_STOREPASSWORD }}
+          signing_release_keyAlias: ${{ secrets.SIGNING_RELEASE_KEYALIAS }}
+          signing_release_keyPassword: ${{ secrets.SIGNING_RELEASE_KEYPASSWORD }}
+        run: |
+          ./gradlew assembleDefaultRelease assembleTvRelease \
+            -Dorg.gradle.java.installations.paths="$JBR_HOME" \
+            --no-daemon
+
+      - name: Create GitHub Release
+        if: steps.rel.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.rel.outputs.tag }}
+          PRERELEASE: ${{ steps.rel.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          files=(app/android/build/outputs/apk/**/release/*.apk)
+          args=()
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$TAG" "${files[@]}" \
+            --repo "${{ github.repository }}" \
+            --title "$TAG" \
+            --generate-notes \
+            "${args[@]}"

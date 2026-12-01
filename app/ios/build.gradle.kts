@@ -368,7 +368,7 @@ tasks.register("launchAppOnSimulator", Exec::class) {
     description = "Launches the Animeko app on the simulator"
     dependsOn("installDebugOnSimulator")
 
-    commandLine("xcrun", "simctl", "launch", "booted", "org.animeko.animeko")
+    commandLine("xcrun", "simctl", "launch", "booted", "com.github.animeko")
 }
 
 // ── 注入版本号到 Info.plist ──
