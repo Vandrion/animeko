@@ -118,6 +118,17 @@ jobs:
           echo "${{ secrets.SIGNING_RELEASE_STOREFILE }}" | base64 -d > "$RUNNER_TEMP/animeko.keystore"
           echo "KEYSTORE_PATH=$RUNNER_TEMP/animeko.keystore" >> "$GITHUB_ENV"
 
+      - name: Set release version from tag
+        if: steps.rel.outputs.exists == 'false'
+        env:
+          CI_TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          # 与上游 release 流程一致, 把 tag 版本号写入 gradle.properties,
+          # 否则 App 内显示的版本号是 main 分支的开发版本 (如 4.9.0-dev), 会导致更新提示误判
+          ./gradlew updateReleaseVersionNameFromGit \
+            -Dorg.gradle.java.installations.paths="$JBR_HOME" \
+            --no-configuration-cache
+
       - name: Build release APKs
         if: steps.rel.outputs.exists == 'false'
         env:
